@@ -7,22 +7,28 @@
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, system-ui, sans-serif; background: #000; color: #fff; height: 100vh; overflow: hidden; }
-  #video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.15; }
-  #overlay { position: relative; z-index: 2; height: 100%; display: flex; flex-direction: column; justify-content: space-between; padding: 20px; }
-  #answer { font-size: 22px; font-weight: 700; text-align: center; padding: 16px; background: rgba(0,0,0,0.7); border-radius: 12px; min-height: 60px; }
-  #status { font-size: 14px; text-align: center; opacity: 0.7; }
-  #btn { padding: 16px 32px; font-size: 18px; font-weight: 700; border: none; border-radius: 12px; background: #007aff; color: #fff; }
-  #btn:disabled { opacity: 0.5; }
-  #config { position: absolute; top: 10px; right: 10px; z-index: 3; font-size: 12px; }
-  #tokenInput { width: 180px; padding: 4px; border-radius: 6px; border: none; }
+  #video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; pointer-events: none; }
+  #overlay { position: relative; z-index: 2; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 20px; text-align: center; }
+  #answer { font-size: 28px; font-weight: 700; padding: 20px; background: rgba(0,0,0,0.85); border-radius: 16px; min-height: 80px; max-width: 90%; }
+  #status { font-size: 13px; opacity: 0.6; margin-top: 12px; }
+  #controls { position: absolute; bottom: 20px; left: 0; right: 0; display: flex; justify-content: center; gap: 12px; z-index: 3; }
+  button { padding: 12px 24px; font-size: 16px; font-weight: 700; border: none; border-radius: 10px; background: #007aff; color: #fff; }
+  button.secondary { background: #333; }
+  #config { position: absolute; top: 10px; right: 10px; z-index: 3; font-size: 12px; display: flex; gap: 6px; }
+  #tokenInput { width: 160px; padding: 4px; border-radius: 6px; border: none; }
+  #recognized { font-size: 11px; opacity: 0.4; margin-top: 8px; max-width: 90%; word-break: break-word; }
 </style>
 </head>
 <body>
 <video id="video" autoplay playsinline muted></video>
 <div id="overlay">
-  <div id="status">Наведите камеру и нажмите «Сканировать»</div>
-  <div id="answer"></div>
-  <button id="btn">Сканировать</button>
+  <div id="answer">Наведите камеру на тест</div>
+  <div id="recognized"></div>
+  <div id="status">Авто-режим: выкл</div>
+</div>
+<div id="controls">
+  <button id="toggleBtn">Авто: выкл</button>
+  <button id="scanBtn" class="secondary">Сканировать</button>
 </div>
 <div id="config">
   <input id="tokenInput" type="password" placeholder="OpenCode token" />
@@ -31,16 +37,21 @@
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script>
 const video = document.getElementById('video');
-const btn = document.getElementById('btn');
 const answer = document.getElementById('answer');
 const status = document.getElementById('status');
+const recognized = document.getElementById('recognized');
+const toggleBtn = document.getElementById('toggleBtn');
+const scanBtn = document.getElementById('scanBtn');
 const tokenInput = document.getElementById('tokenInput');
 
-// Загрузка токена
 tokenInput.value = localStorage.getItem('oc_token') || '';
 tokenInput.addEventListener('change', () => localStorage.setItem('oc_token', tokenInput.value));
 
-// Запуск камеры
+let autoMode = false;
+let lastText = '';
+let busy = false;
+let autoTimer = null;
+
 async function startCamera() {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
@@ -51,56 +62,48 @@ async function startCamera() {
 }
 startCamera();
 
-// Захват кадра
 function captureFrame() {
   const canvas = document.createElement('canvas');
-  canvas.width = video.videoWidth;
-  canvas.height = video.videoHeight;
+  canvas.width = video.videoWidth || 640;
+  canvas.height = video.videoHeight || 480;
   const ctx = canvas.getContext('2d');
   ctx.drawImage(video, 0, 0);
   return canvas;
 }
 
-btn.addEventListener('click', async () => {
-  btn.disabled = true;
-  status.textContent = 'Снимаю...';
-  answer.textContent = '';
-
+async function processFrame() {
+  if (busy) return;
+  busy = true;
   const canvas = captureFrame();
-
-  status.textContent = 'Распознаю текст...';
+  status.textContent = 'Распознаю...';
   try {
     const { data: { text } } = await Tesseract.recognize(canvas, 'rus+eng', {
-      logger: m => { if (m.status === 'recognizing text') status.textContent = 'OCR: ' + Math.round(m.progress*100) + '%'; }
+      logger: m => { if (m.status === 'recognizing text') status.textContent = 'OCR ' + Math.round(m.progress*100) + '%'; }
     });
-    const recognized = text.trim();
-    if (!recognized) {
-      status.textContent = 'Текст не найден';
-      btn.disabled = false;
-      return;
-    }
-    status.textContent = 'Спрашиваю ИИ...';
+    const t = (text || '').trim();
+    if (!t) { status.textContent = 'Текст не найден'; busy = false; return; }
+    recognized.textContent = t.slice(0, 300);
+    if (t === lastText) { status.textContent = 'Без изменений'; busy = false; return; }
+    lastText = t;
     const token = tokenInput.value.trim();
     if (!token) {
-      answer.textContent = recognized.slice(0, 200);
-      status.textContent = 'Введите токен OpenCode для ИИ-ответа';
-      btn.disabled = false;
+      answer.textContent = t.slice(0, 200);
+      status.textContent = 'Введите токен для ИИ';
+      busy = false;
       return;
     }
+    status.textContent = 'ИИ думает...';
     const res = await fetch('https://opencode.ai/inference/go/openai/v1/chat/completions', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + token
-      },
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
       body: JSON.stringify({
         model: 'deepseek-v4.1-flash',
         stream: false,
         max_tokens: 220,
         temperature: 0.2,
         messages: [
-          { role: 'system', content: 'Ты помощник. Отвечай кратко, по-русски, 1-3 предложения.' },
-          { role: 'user', content: recognized }
+          { role: 'system', content: 'Ты помощник. Отвечай кратко, по-русски, 1-3 предложения. Если это тест — дай только ответ.' },
+          { role: 'user', content: t }
         ]
       })
     });
@@ -111,8 +114,23 @@ btn.addEventListener('click', async () => {
   } catch (e) {
     status.textContent = 'Ошибка: ' + e.message;
   }
-  btn.disabled = false;
+  busy = false;
+}
+
+toggleBtn.addEventListener('click', () => {
+  autoMode = !autoMode;
+  toggleBtn.textContent = 'Авто: ' + (autoMode ? 'вкл' : 'выкл');
+  status.textContent = autoMode ? 'Авто-режим включён' : 'Авто-режим выкл';
+  if (autoMode) {
+    autoTimer = setInterval(processFrame, 5000);
+    processFrame();
+  } else {
+    clearInterval(autoTimer);
+    autoTimer = null;
+  }
 });
+
+scanBtn.addEventListener('click', processFrame);
 </script>
 </body>
 </html>
